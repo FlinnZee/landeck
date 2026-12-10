@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -115,6 +116,8 @@ def create_app(ctx: Context) -> FastAPI:
         ctx.hub.attach(loop)
         tasks = [asyncio.create_task(job()) for job in ctx.background]
         tasks.append(asyncio.create_task(_network_watch(ctx)))
+        if not ctx.dry_run:
+            tasks.append(asyncio.create_task(_idle_trim(ctx)))
         try:
             yield
         finally:
@@ -156,7 +159,31 @@ def create_app(ctx: Context) -> FastAPI:
 
     @app.get("/api/v1/health")
     async def health():
-        return {"ok": True, "name": ctx.config.name, "version": ctx.version}
+        return {"ok": True, "name": ctx.config.name, "version": ctx.version,
+                "id": ctx.config.agent_id, "fp": ctx.ca_fp[:16]}
+
+    pair_gate = {"last": 0.0}
+
+    @app.post("/api/v1/pair/request")
+    async def pair_request(request: Request, body: dict[str, Any] = Body(...)):
+        """The phone app asks to pair: put a code on the PC's screen for the person to read."""
+        ip = client_ip(request)
+        left = ctx.limiter.blocked(ip)
+        if left:
+            raise ApiError(429, "rate_limited", f"Too many attempts. Try again in {int(left) + 1} s.")
+        name = str(body.get("name") or "").strip()[:48]
+        if not name:
+            raise ApiError(400, "name_required", "Give this device a name.")
+        now = time.monotonic()
+        if now - pair_gate["last"] < 2:
+            raise ApiError(429, "slow_down", "One moment - the PC is already showing a code.")
+        pair_gate["last"] = now
+        session, _ = ctx.pairing.request(name, ip)
+        if ctx.on_pair_request:
+            ctx.on_pair_request(name, ip, session["code"], ctx.security_code)
+        ctx.audit("pair.request", name, ip=ip)
+        return {"ok": True, "ttl": int(session["expires"] - time.time()), "security": ctx.security_code,
+                "server": ctx.server_info()}
 
     @app.post("/api/v1/pair")
     async def pair(request: Request, body: dict[str, Any] = Body(...)):
@@ -174,27 +201,30 @@ def create_app(ctx: Context) -> FastAPI:
         if result != "ok":
             ctx.limiter.fail(ip)
             ctx.audit("pair", name, result=result, ip=ip)
+            if ctx.pairing.active() is None and ctx.on_pair_finished:
+                ctx.on_pair_finished()
             if result == "expired":
-                raise ApiError(410, "pairing_expired", "That pairing code expired. Start pairing again on the PC.")
-            raise ApiError(401, "pairing_invalid", "That pairing code isn't valid. Start pairing again on the PC.")
+                raise ApiError(410, "pairing_expired", "That pairing code expired. Ask the PC for a new one.")
+            raise ApiError(401, "pairing_invalid", "That code doesn't match the one on the PC.")
+        if ctx.on_pair_finished:
+            ctx.on_pair_finished()
 
-        allowed = await asyncio.to_thread(ctx.confirm_device, name, ip)
-        if not allowed:
-            ctx.audit("pair", name, result="denied", ip=ip)
-            raise ApiError(403, "pairing_denied", "The request was declined on the PC.")
+        # A typed code was read off the PC's own screen, which already proves presence. A link
+        # secret travels inside a QR/URL that could have been photographed, so ask at the PC.
+        if ctx.pairing.last_consumed.get("by") != "code":
+            allowed = await asyncio.to_thread(ctx.confirm_device, name, ip)
+            if not allowed:
+                ctx.audit("pair", name, result="denied", ip=ip)
+                raise ApiError(403, "pairing_denied", "The request was declined on the PC.")
 
         dev, token = ctx.devices.create(name, ip)
         ctx.limiter.reset(ip)
         ctx.audit("pair", name, result="ok", device=dev, ip=ip)
         ctx.hub.publish("notify", {"kind": "system", "title": "Device paired", "body": name})
         admin.notify_admin_changed(ctx)
-        return {"token": token, "device": dev, "server": ctx.server_info()}
-
-    @app.get("/ca.mobileconfig")
-    async def mobileconfig():
-        data = ctx.certs.mobileconfig(f"LanDeck ({ctx.config.name})")
-        return Response(data, media_type="application/x-apple-aspen-config",
-                        headers={"content-disposition": 'attachment; filename="LanDeck.mobileconfig"'})
+        # the app pins this CA from now on, so it never has to trust an unknown certificate again
+        return {"token": token, "device": dev, "server": ctx.server_info(),
+                "ca": base64.b64encode(ctx.certs.ca_der()).decode()}
 
     @app.get("/ca.cer")
     async def ca_cer():
@@ -278,7 +308,7 @@ def _quiet_resets(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> N
 
 async def _network_watch(ctx: Context) -> None:
     while True:
-        await asyncio.sleep(20)
+        await asyncio.sleep(30)
         try:
             await asyncio.to_thread(ctx.refresh_network)
             # landeck.local is now the main way in, so keep the mDNS record alive if it ever drops
@@ -287,6 +317,23 @@ async def _network_watch(ctx: Context) -> None:
                 await asyncio.to_thread(ctx.advertiser.start, ctx.ips)
         except Exception:
             log.exception("network refresh failed")
+
+
+async def _idle_trim(ctx: Context) -> None:
+    """Nobody connected for a minute: give the working set back, and again every ten minutes."""
+    from .native import trim_working_set
+
+    quiet_since = time.monotonic()
+    trimmed_at = 0.0
+    while True:
+        await asyncio.sleep(30)
+        now = time.monotonic()
+        if ctx.hub.conns:
+            quiet_since, trimmed_at = now, 0.0
+            continue
+        if now - quiet_since > 60 and now - trimmed_at > 600:
+            trimmed_at = now
+            await asyncio.to_thread(trim_working_set)
 
 
 async def _ws_session(ctx: Context, ws: WebSocket) -> None:
@@ -312,6 +359,12 @@ async def _ws_session(ctx: Context, ws: WebSocket) -> None:
 
     ctx.devices.touch(dev["id"], ip)
     conn = Conn(ws, dev, ip)
+    # a phone keeping a quiet connection in the background asks for slower heartbeats
+    try:
+        conn.beat = max(5, min(60, int(first.get("beat") or 5)))
+    except (TypeError, ValueError):
+        conn.beat = 5
+    conn.extra["client"] = str(first.get("client") or "web")[:16]
     ctx.hub.add(conn)
     await conn.send({"type": "hello", "data": {
         "device": dev, "features": ctx.config.features(), "server": ctx.server_info(), "t": time.time(),
@@ -351,6 +404,13 @@ async def _dispatch(ctx: Context, conn: Conn, data: dict[str, Any]) -> None:
     kind = data.get("type")
     if kind == "pong":
         return
+    if kind == "beat":
+        # the phone went to the background (slow beats) or came back (fast ones)
+        try:
+            conn.beat = max(5, min(60, int(data.get("s") or 5)))
+        except (TypeError, ValueError):
+            pass
+        return
     if kind in ("sub", "unsub"):
         topics = {t for t in data.get("topics", []) if isinstance(t, str)}
         if kind == "sub":
@@ -380,8 +440,8 @@ async def _dispatch(ctx: Context, conn: Conn, data: dict[str, Any]) -> None:
 
 async def _heartbeat(conn: Conn) -> None:
     while not conn.closed:
-        await asyncio.sleep(5)
-        if time.monotonic() - conn.last_seen > 15:
+        await asyncio.sleep(conn.beat)
+        if time.monotonic() - conn.last_seen > conn.beat * 3:
             await conn.close(4000, "heartbeat timeout")
             return
         await conn.send({"type": "ping", "t": time.time()})

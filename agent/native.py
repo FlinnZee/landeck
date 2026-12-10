@@ -65,6 +65,56 @@ def ask_yes_no(title: str, text: str, timeout_s: int = 60) -> bool:
     return res == IDYES
 
 
+def trim_working_set() -> None:
+    """Hand our idle pages back to Windows. They fault back in cheaply if a phone connects."""
+    try:
+        kernel32 = ctypes.windll.kernel32
+        psapi = ctypes.windll.psapi
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+        psapi.EmptyWorkingSet(kernel32.GetCurrentProcess())
+    except Exception:
+        log.debug("working-set trim failed", exc_info=True)
+
+
+PAIR_BOX_TITLE = "LanDeck - pairing code"
+MB_OK = 0x00
+MB_ICONINFORMATION = 0x40
+
+
+def show_pair_code(device: str, ip: str | None, code: str, security: str, timeout_s: int) -> None:
+    """Non-blocking topmost box with the code the phone is waiting for. Closes itself on timeout."""
+    close_pair_code()
+    spaced = f"{code[:3]} {code[3:]}"
+    text = (f"\"{device}\" ({ip or 'unknown address'}) wants to control this PC.\n\n"
+            f"Pairing code:   {spaced}\n\n"
+            f"Type it on the phone to allow it. Ignore this box to refuse.\n\n"
+            f"Security code {security} - the phone shows the same one.")
+
+    def run() -> None:
+        flags = MB_OK | MB_ICONINFORMATION | MB_SYSTEMMODAL | MB_SETFOREGROUND | MB_TOPMOST
+        try:
+            fn = user32.MessageBoxTimeoutW
+            fn.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT,
+                           wintypes.WORD, wintypes.DWORD]
+            fn.restype = ctypes.c_int
+            fn(None, text, PAIR_BOX_TITLE, flags, 0, timeout_s * 1000)
+        except Exception:
+            log.debug("pair box failed", exc_info=True)
+
+    threading.Thread(target=run, name="pair-box", daemon=True).start()
+
+
+def close_pair_code() -> None:
+    try:
+        user32.FindWindowW.restype = wintypes.HWND
+        hwnd = user32.FindWindowW(None, PAIR_BOX_TITLE)
+        if hwnd:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+    except Exception:
+        pass
+
+
 def window_title() -> str:
     hwnd = user32.GetForegroundWindow()
     if not hwnd:

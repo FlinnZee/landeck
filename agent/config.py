@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import threading
+import uuid
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,9 @@ from . import __version__
 APP_NAME = "LanDeck"
 VERSION = __version__
 DEFAULT_PORT = 8765
+# UDP port the phone app broadcasts "where are you?" probes to. Fixed, so a phone can find the
+# PC even when the HTTPS port had to move because 8765 was busy.
+DISCOVERY_PORT = 8765
 
 # terminal and remote action editing stay off until someone turns them on at the PC
 FEATURES: dict[str, bool] = {
@@ -35,6 +39,7 @@ FEATURES: dict[str, bool] = {
 }
 
 DEFAULTS: dict[str, Any] = {
+    "agent_id": "",
     "port": DEFAULT_PORT,
     "name": "",
     "features": FEATURES,
@@ -45,6 +50,7 @@ DEFAULTS: dict[str, Any] = {
     "ffmpeg_path": "",
     "clipboard_persist": False,
     "screen_toast": True,
+    "alert_downloads": True,
     "autostart": True,
     "terminal_pin": None,
 }
@@ -106,6 +112,9 @@ class Config:
         self.data: dict[str, Any] = deepcopy(DEFAULTS)
         self.data["name"] = hostname()
         self._load()
+        if not self.data.get("agent_id"):
+            # stable identity the phone app remembers this PC by, across IP and name changes
+            self.set("agent_id", uuid.uuid4().hex[:16])
 
     def _load(self) -> None:
         if not self.path.exists():
@@ -157,3 +166,7 @@ class Config:
     @property
     def name(self) -> str:
         return self.data.get("name") or hostname()
+
+    @property
+    def agent_id(self) -> str:
+        return str(self.data.get("agent_id") or "")

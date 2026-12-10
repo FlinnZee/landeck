@@ -24,6 +24,7 @@ class Conn:
         self.last_seen = time.monotonic()
         self.send_lock = asyncio.Lock()
         self.closed = False
+        self.beat = 5
         self.extra: dict[str, Any] = {}
 
     async def send(self, msg: dict[str, Any]) -> bool:

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as cfg
-from .discovery import Advertiser, lan_ips
+from .discovery import Advertiser, Beacon, lan_ips
 from .hub import Conn, Hub
 from .security import Audit, DeviceStore, LinkSigner, Pairing, RateLimiter
 from .tls import CertManager
@@ -46,6 +46,8 @@ class Context:
         self.port = self.config.port
         self.ips: list[str] = lan_ips() if discover else []
         self.advertiser = Advertiser(self.config.name, self.port, self.version)
+        self.beacon = Beacon(cfg.DISCOVERY_PORT, self.beacon_info)
+        self._ca_fp: str | None = None
         self.ssl_context = None
         self.ws_handlers: dict[str, WsHandler] = {}
         self.disconnect_hooks: list[Callable[[Conn], Awaitable[None]]] = []
@@ -56,6 +58,9 @@ class Context:
         self.confirm_device = confirm_device or self._native_confirm
         self.request_restart: Callable[[], None] | None = None
         self.on_viewing_changed: Callable[[bool], None] | None = None
+        # shows / hides the "type this code on your phone" box on the PC's screen
+        self.on_pair_request: Callable[[str, str | None, str, str], None] | None = None
+        self.on_pair_finished: Callable[[], None] | None = None
 
     # --- helpers used all over -------------------------------------------
 
@@ -97,12 +102,46 @@ class Context:
         if parts.scheme != "https" or port != self.port:
             return False
         host = (parts.hostname or "").lower()
-        # a known name/IP, or any private-LAN address on our port: the latter keeps a phone
-        # that was added to the Home Screen on one IP working after the PC's IP changes.
+        # a known name/IP, or any private-LAN address on our port: the latter keeps a browser
+        # tab that was opened on one IP working after the PC's IP changes.
         return host in self.trusted_hosts() or is_lan(host)
+
+    @property
+    def ca_fp(self) -> str:
+        """SHA-256 of our CA certificate as plain hex. The phone app pins this CA at pairing."""
+        if self._ca_fp is None:
+            try:
+                self._ca_fp = self.certs.ca_fingerprint().replace(":", "")
+            except OSError:
+                return ""
+        return self._ca_fp
+
+    @property
+    def security_code(self) -> str:
+        """Short, human-comparable form of the CA fingerprint, e.g. 4F2A-91C0."""
+        fp = self.ca_fp[:8]
+        return f"{fp[:4]}-{fp[4:]}" if fp else ""
+
+    def beacon_info(self) -> dict[str, Any]:
+        return {
+            "app": "landeck",
+            "proto": 2,
+            "id": self.config.agent_id,
+            "name": self.config.name,
+            "host": self.hostname,
+            "port": self.port,
+            "version": self.version,
+            "fp": self.ca_fp[:16],
+            "ips": self.ips,
+        }
+
+    def discovery_extra(self) -> dict[str, str]:
+        return {"id": self.config.agent_id, "fp": self.ca_fp[:16]}
 
     def server_info(self) -> dict[str, Any]:
         return {
+            "id": self.config.agent_id,
+            "fp": self.ca_fp[:16],
             "name": self.config.name,
             "hostname": self.hostname,
             "version": self.version,
@@ -126,6 +165,8 @@ class Context:
                 log.exception("could not reload certificate")
         if ips != old:
             log.info("LAN addresses changed: %s -> %s", old, ips)
+            self.advertiser.extra = self.discovery_extra()
             self.advertiser.update(ips)
+            self.beacon.announce()
             self.hub.publish("system.net", {"ips": ips})
         return True

@@ -20,7 +20,8 @@ async def test_health_is_public(env: Env):
     assert res.status_code == 200
     body = res.json()
     assert body["ok"] is True and "version" in body
-    assert set(body) == {"ok", "name", "version"}
+    assert set(body) == {"ok", "name", "version", "id", "fp"}
+    assert body["id"] == env.ctx.config.agent_id and len(body["fp"]) == 16
 
 
 async def test_no_token_is_401(env: Env):
@@ -131,11 +132,93 @@ async def test_pairing_expires(env: Env):
 async def test_pairing_denied_on_pc(env: Env):
     env.approve = False
     async with env.local() as admin:
-        code = (await admin.post("/admin/api/pair")).json()["code"]
+        secret = (await admin.post("/admin/api/pair")).json()["urls"]["ip"].split("#", 1)[1]
     async with env.client() as phone:
-        res = await phone.post("/api/v1/pair", json={"code": code, "name": "Sneaky"})
+        res = await phone.post("/api/v1/pair", json={"secret": secret, "name": "Sneaky"})
     assert res.status_code == 403
     assert env.ctx.devices.all() == []
+
+
+async def test_typed_code_needs_no_extra_prompt(env: Env):
+    env.approve = False  # a typed code was read off the PC's screen: that's the approval
+    await env.pair("Code phone")
+    assert env.prompts == []
+
+
+async def test_app_pair_request_flow(env: Env):
+    shown: list[tuple] = []
+    closed: list[bool] = []
+    env.ctx.on_pair_request = lambda *a: shown.append(a)
+    env.ctx.on_pair_finished = lambda: closed.append(True)
+    async with env.client() as phone:
+        res = await phone.post("/api/v1/pair/request", json={"name": "Pixel 9"})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["security"] == env.ctx.security_code and body["server"]["id"] == env.ctx.config.agent_id
+        name, ip, code, security = shown[-1]
+        assert (name, ip) == ("Pixel 9", PHONE_IP) and len(code) == 6 and security == body["security"]
+        res = await phone.post("/api/v1/pair", json={"code": f"{code[:3]} {code[3:]}", "name": "Pixel 9"})
+    assert res.status_code == 200, res.text
+    import base64
+
+    assert base64.b64decode(res.json()["ca"]) == env.ctx.certs.ca_der()
+    assert res.json()["server"]["fp"] == env.ctx.ca_fp[:16]
+    assert closed and env.prompts == []
+
+
+async def test_app_pair_request_is_throttled(env: Env):
+    async with env.client() as phone:
+        first = await phone.post("/api/v1/pair/request", json={"name": "A"})
+        second = await phone.post("/api/v1/pair/request", json={"name": "A"})
+    assert first.status_code == 200 and second.status_code == 429
+
+
+def test_wrong_guesses_burn_the_window():
+    p = Pairing()
+    s, new = p.request("Phone", "192.168.1.50")
+    assert new
+    wrong = "000000" if s["code"] != "000000" else "111111"
+    for _ in range(Pairing.MAX_WRONG):
+        assert p.consume(code=wrong) == "invalid"
+    assert p.consume(code=s["code"]) == "invalid"
+
+
+def test_same_phone_reuses_its_window():
+    p = Pairing()
+    a, new_a = p.request("Phone", "192.168.1.50")
+    b, new_b = p.request("Phone", "192.168.1.50")
+    c, new_c = p.request("Other", "192.168.1.51")
+    assert new_a and not new_b and a["code"] == b["code"]
+    assert new_c
+
+
+def test_beacon_answers_lan_probes():
+    import json as _json
+    import socket
+
+    from agent.discovery import PROBE, REPLY, Beacon
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    port_holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    port_holder.bind(("127.0.0.1", 0))
+    port = port_holder.getsockname()[1]
+    port_holder.close()
+    b = Beacon(port, lambda: {"app": "landeck", "id": "abc", "port": 8765})
+    assert b.start()
+    try:
+        probe.settimeout(3)
+        probe.sendto(PROBE + b"1", ("127.0.0.1", port))
+        data, _ = probe.recvfrom(1024)
+        assert data.startswith(REPLY)
+        assert _json.loads(data[len(REPLY):])["id"] == "abc"
+        probe.sendto(b"hello", ("127.0.0.1", port))  # not a probe: ignored
+        probe.settimeout(0.5)
+        with pytest.raises(socket.timeout):
+            probe.recvfrom(1024)
+    finally:
+        b.stop()
+        probe.close()
 
 
 def test_pairing_unit():

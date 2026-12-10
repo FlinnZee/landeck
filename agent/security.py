@@ -195,24 +195,46 @@ class RateLimiter:
 
 
 class Pairing:
-    """One pairing window at a time: a URL secret plus a 6-digit code, both single use."""
+    """One pairing window at a time: a URL secret plus a 6-digit code, both single use.
+
+    A window is opened either from the PC (admin page / tray) or by the phone app asking to
+    pair ("request"); in the second case the code only ever appears on the PC's own screen,
+    so typing it on the phone proves the person is sitting at this PC.
+    """
 
     TTL = 120
+    MAX_WRONG = 5
 
     def __init__(self, clock: Callable[[], float] = time.time):
         self.clock = clock
         self._lock = threading.Lock()
         self._session: dict[str, Any] | None = None
+        self.last_consumed: dict[str, Any] = {}
 
-    def start(self) -> dict[str, Any]:
+    def start(self, via: str = "pc", requester: str | None = None, ip: str | None = None) -> dict[str, Any]:
         with self._lock:
             self._session = {
                 "secret": secrets.token_urlsafe(24),
                 "code": f"{secrets.randbelow(1_000_000):06d}",
                 "expires": self.clock() + self.TTL,
                 "used": False,
+                "via": via,
+                "requester": requester,
+                "ip": ip,
+                "wrong": 0,
+                "started": self.clock(),
             }
             return dict(self._session)
+
+    def request(self, requester: str, ip: str | None) -> tuple[dict[str, Any], bool]:
+        """Open (or reuse) a window for a phone that asked to pair. Returns (session, is_new)."""
+        with self._lock:
+            s = self._session
+            fresh = s and not s["used"] and s["expires"] > self.clock()
+            if fresh and s.get("via") == "request" and s.get("ip") == ip:
+                s["requester"] = requester
+                return dict(s), False
+        return self.start("request", requester, ip), True
 
     def active(self) -> dict[str, Any] | None:
         with self._lock:
@@ -235,10 +257,15 @@ class Pairing:
             if secret:
                 matched = hmac.compare_digest(secret, s["secret"])
             elif code:
-                matched = hmac.compare_digest(code.strip(), s["code"])
+                matched = hmac.compare_digest(code.strip().replace(" ", ""), s["code"])
             if not matched:
+                # a handful of wrong guesses kills the window; the person at the PC starts over
+                s["wrong"] = s.get("wrong", 0) + 1
+                if s["wrong"] >= self.MAX_WRONG:
+                    s["used"] = True
                 return "invalid"
             s["used"] = True
+            self.last_consumed = {"via": s.get("via"), "by": "secret" if secret else "code"}
             if s["expires"] < self.clock():
                 return "expired"
             return "ok"

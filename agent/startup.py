@@ -9,11 +9,12 @@ import tempfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from .config import CREATE_NO_WINDOW, is_frozen
+from .config import CREATE_NO_WINDOW, DISCOVERY_PORT, is_frozen
 
 TASK_NAME = "LanDeck"
 FW_RULE = "LanDeck"
 FW_RULE_MDNS = "LanDeck mDNS"
+FW_RULE_BEACON = "LanDeck discovery (app)"
 
 
 def current_user() -> str:
@@ -176,10 +177,13 @@ def install_firewall(port: int) -> None:
     _run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={FW_RULE_MDNS}", "dir=in", "action=allow",
           f"program={exe}", "protocol=UDP", "localport=5353", "profile=private,domain",
           "description=LanDeck discovery (landeck.local)"])
+    _run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={FW_RULE_BEACON}", "dir=in", "action=allow",
+          f"program={exe}", "protocol=UDP", f"localport={DISCOVERY_PORT}", "profile=private,domain",
+          "description=LanDeck discovery (phone app)"])
 
 
 def remove_firewall() -> None:
-    for name in (FW_RULE, FW_RULE_MDNS):
+    for name in (FW_RULE, FW_RULE_MDNS, FW_RULE_BEACON):
         _run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}"])
 
 
