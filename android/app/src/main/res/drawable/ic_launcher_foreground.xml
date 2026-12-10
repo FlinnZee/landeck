@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The LanDeck mark: three bars, the middle one shorter and lit. 108dp adaptive canvas. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M37,40h34a3,3 0 0 1 0,6h-34a3,3 0 0 1 0,-6z" />
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M37,51h22.8a3,3 0 0 1 0,6h-22.8a3,3 0 0 1 0,-6z" />
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M37,62h34a3,3 0 0 1 0,6h-34a3,3 0 0 1 0,-6z" />
+</vector>
