@@ -81,3 +81,40 @@ Small calls made while building, one line each, so future me knows why.
   reports unavailable (with install hint) when missing instead of failing mid-playback.
 - Lesson: validate web modules with `node --input-type=module --check`; plain `node --check` parses as a script and
   missed an extra ")" that the browser's module parser rejected.
+
+## v2.0.0
+
+- The phone client is now a native Android app (Kotlin + Jetpack Compose) in `android/`. The iPhone web flow is gone
+  (no `.mobileconfig`, no Add-to-Home-Screen onboarding); the browser UI stays for laptops.
+- **Finding the PC.** mDNS alone proved unreliable on Android and on many routers, so the agent also listens on
+  UDP 8765 for a `LANDECK?` broadcast and answers `LANDECK!{json}` with its id, name, port and CA fingerprint. It also
+  shouts that reply to every interface's broadcast address when it starts or its IPs change, so an app that is
+  listening reconnects within a second of the PC coming back. The thread lives in a blocking `recvfrom()`.
+- **Identity, not addresses.** Each agent has a stable `agent_id` in its config. The app stores PCs by id and pins the
+  PC's own CA (sent in the pairing reply, checked against the certificate actually seen during pairing and against the
+  fingerprint the agent advertised). Hostname checks are skipped on purpose: the anchor is a private, name-constrained
+  CA and we dial by IP.
+- **Pairing from the app.** `POST /api/v1/pair/request` opens a pairing window and shows the code in a topmost box on
+  the PC (MessageBoxTimeoutW, closed when used). Typing that code is the approval, so the old Yes/No prompt is only
+  kept for link-secret pairing (QR/URL), which could have been photographed. Five wrong codes burn the window; the
+  request endpoint is throttled to one per two seconds.
+- **The link.** The app races every address it knows for a PC (last IP, advertised IPs, latest discovery answer),
+  takes the first socket that says hello and hangs up the rest; when nobody answers it probes the network, then backs
+  off 1.5 s → 15 s, and jumps back in on a network change or a beacon shout. A watchdog drops a socket that misses
+  three heartbeats. In the background the phone asks for 25 s heartbeats (`{"type":"beat"}`) to keep radio wake-ups
+  down.
+- **Lite agent.** The stats sampler runs every 15 s when no dashboard is open (alerts only) and every second when one
+  is; idle samples still feed the history so a fresh dashboard shows the last minutes. After a minute with no phone
+  connected the agent calls `EmptyWorkingSet` on itself (again every 10 minutes). Measured idle: about 0.2% of one core
+  and ~12 MB working set, down from 0.3% and ~92 MB.
+- **Notification bridge.** A `connectedDevice` foreground service keeps the link, turns `notify` events into Android
+  notifications and mirrors a cheap `nowplaying` topic (SMTC only, polled every 3 s while subscribed, published on
+  change) into a MediaSession. New alert sources: finished downloads (ReadDirectoryChangesW on Downloads, waits until
+  the size settles, skips .crdownload/.part and friends) and `LANDECK.exe --notify`, which posts to the localhost-only
+  admin API.
+- **Share to PC.** An Android share target uploads files through the existing resumable upload API (`?toast=1` makes
+  the PC show a quiet toast), opens links with `/apps/open-url` and puts text on the PC clipboard.
+- Lessons: parse OkHttp bodies on OkHttp's thread (reading them after resuming on the main dispatcher throws
+  NetworkOnMainThreadException); request screen frames from inside `onSubscription`, otherwise the first frames can
+  beat the collector and the agent's ack-based flow control stalls; WSA's input frame is offset from its screenshot,
+  so UI tests there use deep links (`--es open <screen>`) rather than taps.

@@ -12,3 +12,10 @@ dist/
 .screens/
 LANDECK_SPEC.md
 REPORT.md
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+*.jks
+.taste-skill/
