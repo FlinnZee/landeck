@@ -3,8 +3,6 @@ from __future__ import annotations
 import datetime as dt
 import ipaddress
 import json
-import plistlib
-import uuid
 from pathlib import Path
 
 from cryptography import x509
@@ -12,7 +10,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-# iOS rejects leaf certs that live longer than 825 days
+# browsers reject leaf certs that live longer than 825 days (the laptop fallback uses one)
 LEAF_DAYS = 800
 CA_DAYS = 3650
 RENEW_BEFORE = dt.timedelta(days=30)
@@ -82,34 +80,6 @@ class CertManager:
     def sans(self) -> dict[str, list[str]]:
         meta = self._read_meta()
         return {"names": meta.get("names", []), "ips": meta.get("ips", [])}
-
-    def mobileconfig(self, display: str) -> bytes:
-        """Apple configuration profile that installs the local CA."""
-        fp = self.ca_fingerprint()
-        inner_id = uuid.uuid5(uuid.NAMESPACE_URL, "landeck-ca:" + fp)
-        outer_id = uuid.uuid5(uuid.NAMESPACE_URL, "landeck-profile:" + fp)
-        profile = {
-            "PayloadContent": [{
-                "PayloadCertificateFileName": "landeck-ca.cer",
-                "PayloadContent": self.ca_der(),
-                "PayloadDescription": "Lets this iPhone trust the LanDeck agent on your PC.",
-                "PayloadDisplayName": f"LanDeck CA ({self.hostname})",
-                "PayloadIdentifier": f"local.landeck.ca.{inner_id}",
-                "PayloadType": "com.apple.security.root",
-                "PayloadUUID": str(inner_id).upper(),
-                "PayloadVersion": 1,
-            }],
-            "PayloadDisplayName": display,
-            "PayloadDescription": "Installs the local certificate authority used by LanDeck. "
-                                  "It can only vouch for .local names and private network addresses.",
-            "PayloadIdentifier": f"local.landeck.profile.{outer_id}",
-            "PayloadOrganization": "LanDeck",
-            "PayloadRemovalDisallowed": False,
-            "PayloadType": "Configuration",
-            "PayloadUUID": str(outer_id).upper(),
-            "PayloadVersion": 1,
-        }
-        return plistlib.dumps(profile)
 
     # --- internals --------------------------------------------------------
 

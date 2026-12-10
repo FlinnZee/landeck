@@ -65,6 +65,7 @@ body.admin { overflow: auto; user-select: text; -webkit-user-select: text; }
 .tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-left: 8px; border-radius: 6px; background: var(--surface-3); color: var(--text-dim); font-size: 11.5px; font-weight: 600; vertical-align: 1px; }
 .tag.danger { background: rgb(var(--danger-rgb) / .15); color: var(--danger); }
 
+.pair-ways { display: grid; gap: 16px; }
 .pair-idle { display: grid; justify-items: center; gap: 16px; padding: 48px 24px; text-align: center; }
 .pair-live { display: grid; grid-template-columns: minmax(240px, 340px) minmax(0, 1fr); gap: 32px; align-items: center; padding: 28px; }
 .qr { background: #fff; border-radius: 18px; padding: 14px; aspect-ratio: 1; }

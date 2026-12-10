@@ -97,10 +97,9 @@ async function renderOverview() {
         h('div', { class: 'kv-row' }, h('span', { class: 'faint' }, 'Server SHA-256'), h('code', { class: 'fp' }, ov.cert.fingerprint || '–')),
         h('div', { class: 'kv-row' }, h('span', { class: 'faint' }, 'Local CA SHA-256'), h('code', { class: 'fp' }, ov.cert.ca_fingerprint || '–')),
         h('div', { class: 'kv-row' }, h('span', { class: 'faint' }, 'Valid for'), h('span', { class: 'small' }, [...ov.cert.names, ...ov.cert.ips].join(', ')))),
-      h('p', { class: 'small dim' }, 'Compare the fingerprint with what your phone shows under Show Details if you want to be sure you\u2019re talking to this PC. Installing the CA profile on the phone removes the warning; it is limited to .local names and private IP ranges.'),
+      h('p', { class: 'small dim' }, `The Android app pins this CA when it pairs and shows the security code ${ov.security || ''}, the same one as here. Browsers on a laptop warn until the CA is installed there; it is limited to .local names and private IP ranges.`),
       h('div', { class: 'row' },
         h('a', { class: 'btn small', href: '/ca.cer', download: 'LanDeck-CA.cer' }, icon('download'), 'CA certificate (.cer)'),
-        h('a', { class: 'btn small', href: '/ca.mobileconfig' }, icon('phone'), 'iPhone profile'),
         h('button', { class: 'btn small', onclick: trustCert }, icon('shield'), 'Trust on this PC'))),
     h('h2', { class: 'h2 a-sub' }, 'Video streaming'),
     h('div', { class: `notice ${ov.ffmpeg && ov.ffmpeg.available ? '' : 'warn'}` }, icon(ov.ffmpeg && ov.ffmpeg.available ? 'check' : 'alert'),
@@ -165,21 +164,30 @@ let pairTimer = null;
 function renderPair() {
   const el = panes.pair;
   const box = h('div', { class: 'pair-box' });
-  swap(el, title('Pair a device', 'Scan the code with the phone camera. It\u2019s valid for 2 minutes and works once.'), box);
+  swap(el, title('Pair a device', 'Phones pair from the LanDeck app. Laptops and other browsers use a one-time code.'), box);
   idle();
 
   function idle(msg) {
     clearInterval(pairTimer);
-    swap(box, h('div', { class: 'card pair-idle' },
-      h('div', { class: 'onb-icon' }, icon('scan')),
-      msg && h('p', { class: 'dim' }, msg),
-      h('button', { class: 'btn primary', onclick: start }, icon('scan'), 'Show pairing code')));
+    swap(box, h('div', { class: 'pair-ways' },
+      h('div', { class: 'card pair-live' },
+        h('div', { class: 'qr', html: ov ? ov.app.qr : '' }),
+        h('div', { class: 'pair-side stack' },
+          h('div', { class: 'eyebrow' }, 'Android phone'),
+          h('p', null, 'Scan to get the LanDeck app, open it on the same Wi-Fi and tap this PC. A box with a code pops up on this screen; type it on the phone.'),
+          h('div', { class: 'small dim' }, 'Security code ', h('b', { class: 'num' }, ov ? ov.security : '')),
+          h('div', { class: 'small dim' }, 'After that it reconnects by itself, even after restarts.'))),
+      h('div', { class: 'card pair-idle' },
+        h('div', { class: 'onb-icon' }, icon('globe')),
+        h('div', { class: 'eyebrow' }, 'Laptop or another browser'),
+        msg && h('p', { class: 'dim' }, msg),
+        h('button', { class: 'btn primary', onclick: start }, icon('scan'), 'Show pairing code'))));
   }
 
   async function start() {
     let p;
     try { p = await call('/pair', { method: 'POST' }); } catch (err) { fail(err); return; }
-    // default to the landeck.local QR: it connects far more reliably from iPhones than a raw IP
+    // default to the landeck.local link: it keeps working when the PC's IP changes
     let mdns = true;
     const qr = h('div', { class: 'qr', html: p.qr_mdns });
     const link = h('code', { class: 'small pair-url' }, p.urls.mdns);
@@ -194,13 +202,13 @@ function renderPair() {
     swap(box, h('div', { class: 'card pair-live' },
       qr,
       h('div', { class: 'pair-side stack' },
-        h('div', { class: 'eyebrow' }, 'Or type this code on the phone'),
+        h('div', { class: 'eyebrow' }, 'Open the link, or type this code'),
         h('div', { class: 'pair-code num' }, `${p.code.slice(0, 3)} ${p.code.slice(3)}`),
         h('div', { class: 'small dim' }, 'at ', h('b', null, p.urls.host)),
         h('div', { class: 'row small dim' }, ring, h('span', null, 'Expires in ', left)),
         link,
         h('div', { class: 'row wrap-row' }, swapQr, h('button', { class: 'btn small ghost', onclick: async () => { await call('/pair', { method: 'DELETE' }).catch(() => {}); idle(); } }, icon('x'), 'Cancel')),
-        h('div', { class: 'notice small' }, icon('info'), 'When the phone asks, a Yes/No box pops up on this PC. Only say Yes if you just scanned it.'))));
+        h('div', { class: 'notice small' }, icon('info'), 'Opening the link asks Yes/No on this PC. Typing the code doesn’t: only someone at this screen can see it.'))));
     const until = p.expires * 1000;
     const tick = () => {
       const s = Math.max(0, Math.round((until - Date.now()) / 1000));

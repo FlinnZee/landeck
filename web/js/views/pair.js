@@ -4,43 +4,31 @@ import { setPref } from '../store.js';
 import { h, swap } from '../ui.js';
 import { conn } from '../ws.js';
 
-const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-
 function guessName() {
   const ua = navigator.userAgent;
-  if (/iPhone/.test(ua)) return 'iPhone';
-  if (/iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
-  if (/Android/.test(ua)) return 'Android phone';
+  if (/Windows/.test(ua)) return 'Windows laptop';
   if (/Mac/.test(ua)) return 'Mac';
+  if (/Android/.test(ua)) return 'Android browser';
+  if (/Linux/.test(ua)) return 'Linux laptop';
   return 'Browser';
-}
-
-export function installSteps() {
-  return h('ol', { class: 'steps' },
-    h('li', null, h('span', { class: 'step-n' }, '1'), h('span', null, 'Tap ', h('b', null, 'Share'), ' ', icon('share', 'inline'), ' in Safari’s toolbar.')),
-    h('li', null, h('span', { class: 'step-n' }, '2'), h('span', null, 'Scroll and pick ', h('b', null, 'Add to Home Screen'), ' ', icon('plus-square', 'inline'), '.')),
-    h('li', null, h('span', { class: 'step-n' }, '3'), h('span', null, 'Open LanDeck from your Home Screen. It runs full screen, like an app.')));
 }
 
 export function certHelp() {
   return h('details', { class: 'card help' },
-    h('summary', null, icon('shield'), h('span', null, 'Seeing “This connection is not private”?')),
+    h('summary', null, icon('shield'), h('span', null, 'Seeing “Your connection is not private”?')),
     h('div', { class: 'stack small dim', style: { marginTop: '10px' } },
-      h('p', null, 'That’s expected the first time: the PC uses its own certificate, not one from a public authority.'),
-      h('p', null, 'Tap ', h('b', null, 'Show Details'), ' → ', h('b', null, 'visit this website'), ' → ', h('b', null, 'Visit Website'), '.'),
-      h('p', null, 'To make the warning go away for good, install the LanDeck certificate profile:'),
-      h('a', { class: 'btn small', href: '/ca.mobileconfig' }, icon('download'), 'Get certificate profile'),
-      h('p', null, 'Then open ', h('b', null, 'Settings → General → VPN & Device Management'), ' to install it, and switch it on under ',
-        h('b', null, 'Settings → General → About → Certificate Trust Settings'), '. It can only vouch for local addresses, never real websites.')));
+      h('p', null, 'That’s expected: the PC uses its own certificate, not one from a public authority.'),
+      h('p', null, 'Choose ', h('b', null, 'Advanced'), ' → ', h('b', null, 'Continue'), ' once. To make the warning go away on this computer, install the LanDeck certificate as a trusted root:'),
+      h('a', { class: 'btn small', href: '/ca.cer' }, icon('download'), 'Download certificate'),
+      h('p', null, 'It can only vouch for local addresses, never real websites.')));
 }
 
 // --- onboarding ------------------------------------------------------------
 
 export function showOnboarding(root, done) {
   const cards = [
-    { ico: 'scan', title: 'Pair with your PC', text: 'On the PC, click the LanDeck tray icon → Pair new device, then scan the QR code with your camera.' },
-    { ico: 'plus-square', title: 'Add to Home Screen', text: 'LanDeck is a web app. Added to the Home Screen it opens full screen and remembers the pairing.', extra: isIOS && !standalone ? installSteps() : null },
+    { ico: 'scan', title: 'Pair with your PC', text: 'On the PC, click the LanDeck tray icon → Pair new device, then type the 6-digit code here.' },
+    { ico: 'phone', title: 'On a phone?', text: 'Use the LanDeck Android app instead. It finds the PC by itself and reconnects after restarts.' },
     { ico: 'sparkles', title: 'A few tips', text: 'It reconnects on its own after sleep or Wi-Fi changes. Dangerous buttons need a press-and-hold. Everything stays on your local network.' },
   ];
   let i = 0;
@@ -119,7 +107,7 @@ export function showPair(root, { onPaired, secret = '', revoked = false } = {}) 
       return;
     }
     submit.disabled = true;
-    setStatus('wait', 'Waiting for you to click Yes on the PC…');
+    setStatus('wait', secret ? 'Waiting for you to click Yes on the PC…' : 'Pairing…');
     try {
       const res = await fetch('/api/v1/pair', {
         method: 'POST',
@@ -157,13 +145,11 @@ export function showPair(root, { onPaired, secret = '', revoked = false } = {}) 
       revoked && h('div', { class: 'notice danger' }, icon('ban'), h('div', null, h('b', null, 'This device was revoked.'), ' Pair it again from the PC to keep using LanDeck.')),
       h('p', { class: 'dim' }, secret
         ? 'You scanned a pairing code. Name this device and confirm on the PC.'
-        : 'On the PC: tray icon → Pair new device. Scan the QR, or type the 6-digit code here.'),
+        : 'On the PC: tray icon → Pair new device, then type the 6-digit code shown there.'),
       h('label', { class: 'field' }, h('span', null, 'Name this device'), name),
       codeWrap,
       status,
       submit,
-      certHelp(),
-      isIOS && !standalone && h('details', { class: 'card help' },
-        h('summary', null, icon('plus-square'), h('span', null, 'Install as an app')), h('div', { style: { marginTop: '10px' } }, installSteps())))));
+      certHelp())));
   if (!secret) setTimeout(() => codeBoxes[0].focus(), 300);
 }

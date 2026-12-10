@@ -3,7 +3,7 @@ import { back } from '../router.js';
 import { prefs, set, setPref, state, watch } from '../store.js';
 import { errorToast, fmtAgo, h, holdButton, icon, segmented, slider, swap, toast, toggle } from '../ui.js';
 import { conn } from '../ws.js';
-import { certHelp, installSteps } from './pair.js';
+import { certHelp } from './pair.js';
 
 const ACCENTS = [
   { id: 'cyan', color: '#22d3ee' },
@@ -41,7 +41,6 @@ export default function settings(root) {
   })));
   paintSwatches();
 
-  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent);
 
   wrap.append(
     h('div', { class: 'section-title' },
@@ -72,8 +71,6 @@ export default function settings(root) {
         segmented([{ value: 'saver', label: 'Data saver' }, { value: 'balanced', label: 'Balanced' }, { value: 'sharp', label: 'Sharp' }],
           prefs.screenPreset, (v) => setPref('screenPreset', v), { label: 'Screen quality' }))),
 
-    isIOS && h('div', { class: 'section-title' }, h('div', { class: 'eyebrow' }, 'Install')),
-    isIOS && h('div', { class: 'card' }, installSteps()),
     h('div', { style: { height: '12px' } }),
     certHelp(),
 
