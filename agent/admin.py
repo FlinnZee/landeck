@@ -29,6 +29,16 @@ def notify_admin_changed(ctx: "Context") -> None:
     ctx.hub.publish("admin", {"changed": time.time()})
 
 
+APP_URL = "https://github.com/FlinnZee/landeck/releases/latest/download/LanDeck.apk"
+_app_qr: list[str] = []
+
+
+def app_qr() -> str:
+    if not _app_qr:
+        _app_qr.append(qr_svg(APP_URL))
+    return _app_qr[0]
+
+
 def qr_svg(text: str) -> str:
     import qrcode
     import qrcode.image.svg
@@ -44,8 +54,7 @@ def pair_urls(ctx: "Context", secret: str) -> dict[str, str]:
     return {
         "ip": f"https://{ip}:{ctx.port}/pair#{secret}",
         "mdns": f"https://landeck.local:{ctx.port}/pair#{secret}",
-        # landeck.local is the address we steer phones to: it survives IP changes and
-        # is far more reliable on iOS than a raw private IP with a self-signed cert.
+        # landeck.local survives IP changes, so it's what we hand to browsers by default
         "host": f"https://landeck.local:{ctx.port}",
         "ip_host": f"https://{ip}:{ctx.port}",
     }
@@ -79,6 +88,9 @@ def build(ctx: "Context") -> APIRouter:
             "pin_set": bool(ctx.config.get("terminal_pin")),
             "cert": {"fingerprint": fp, "ca_fingerprint": ca_fp, **ctx.certs.sans()},
             "pairing": {"active": bool(pairing), "expires": pairing["expires"] if pairing else None},
+            "security": ctx.security_code,
+            "app": {"url": APP_URL, "qr": app_qr()},
+            "settings_extra": {"alert_downloads": bool(ctx.config.get("alert_downloads"))},
             "viewing": bool(ctx.services["screen"].streams),
             "data_dir": str(ctx.home),
             "dry_run": ctx.dry_run,
@@ -116,7 +128,7 @@ def build(ctx: "Context") -> APIRouter:
         urls = pair_urls(ctx, s["secret"])
         ctx.audit("admin.pair_start", ip="127.0.0.1")
         return {"code": s["code"], "expires": s["expires"], "ttl": ctx.pairing.TTL, "urls": urls,
-                "qr": qr_svg(urls["ip"]), "qr_mdns": qr_svg(urls["mdns"])}
+                "qr": qr_svg(urls["ip"]), "qr_mdns": qr_svg(urls["mdns"]), "security": ctx.security_code}
 
     @r.delete("/pair")
     async def cancel_pair():
@@ -238,6 +250,19 @@ def build(ctx: "Context") -> APIRouter:
             ql = q.lower()
             rows = [x for x in rows if ql in json.dumps(x, ensure_ascii=False).lower()]
         return {"items": rows}
+
+    @r.post("/notify")
+    async def notify_phones(body: dict[str, Any] = Body(...)):
+        """`LANDECK.exe --notify "Render finished"` lands here and pops up on every paired phone."""
+        title = str(body.get("title") or "").strip()[:120]
+        text = str(body.get("body") or "").strip()[:1000]
+        if not title and not text:
+            raise ApiError(400, "empty", "Nothing to send.")
+        center = ctx.services.get("notify")
+        if center is None:
+            raise ApiError(409, "no_notify", "Notifications are unavailable.")
+        center.push("pc", title or "From your PC", text, level=str(body.get("level") or "info")[:8])
+        return {"ok": True, "phones": len(ctx.hub.online_devices())}
 
     @r.post("/restart")
     async def restart():

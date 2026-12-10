@@ -2,7 +2,7 @@
 
 For H.264/HEVC the video is copied, not re-encoded, so a 4K HEVC HDR movie reaches the
 phone at its original quality with HDR intact and starts instantly. Only the audio is
-converted to AAC when it's a format iPhones can't decode (DTS, TrueHD, ...). Codecs the
+converted to AAC when it's a format phones can't decode (DTS, TrueHD, ...). Codecs the
 phone can't decode at all are transcoded with the GPU (NVENC) as a fallback.
 
 Segments are fragmented-MP4, generated on demand and aligned to keyframes, so seeking
@@ -35,10 +35,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("landeck.stream")
 
-# codecs an iPhone decodes in hardware -> we can copy the video stream untouched
+# codecs phones decode in hardware -> we can copy the video stream untouched
 DIRECT_VIDEO = {"h264", "hevc"}
 HDR_TRC = {"smpte2084", "arib-std-b67"}  # PQ (HDR10/DV) and HLG
-IOS_AUDIO = {"aac"}  # copied as-is; everything else -> AAC
+PHONE_AUDIO = {"aac"}  # copied as-is; everything else -> AAC
 TARGET_SEG = 6.0  # seconds per HLS segment (aligned up to the next keyframe)
 SESSION_IDLE = 600  # drop a playback session after 10 min with no requests
 SEEK_KF_LIMIT = 200_000  # cap the keyframe index so a huge file can't blow up memory
@@ -171,7 +171,7 @@ class Session:
         self.audio_index = audio_index
         self.transcode = transcode
         self.work = work
-        # capability token: the iPhone's native HLS player can't send our auth header, so the
+        # capability token: media players can't always send our auth header, so the
         # playlist, init and segment URLs carry this instead (same idea as the file download links).
         self.token = secrets.token_urlsafe(24)
         self.device_id = ""
@@ -218,7 +218,7 @@ class StreamService:
     def direct_play(self, info: dict[str, Any]) -> tuple[bool, str]:
         v = info["video"]
         if v["codec"] not in DIRECT_VIDEO:
-            return False, f"{v['codec'].upper()} video isn't supported on iPhone; it will be converted."
+            return False, f"{v['codec'].upper()} video isn't supported on phones; it will be converted."
         if v["dolby_vision"] and v["transfer"] not in HDR_TRC:
             return False, "Dolby Vision profile needs converting; HDR may become SDR."
         return True, "Streams at original quality."
@@ -293,7 +293,7 @@ class StreamService:
         if chosen is None:
             return ["-an"]
         amap = ["-map", f"0:{chosen['index']}"]
-        if chosen["codec"] in IOS_AUDIO and not sess.transcode:
+        if chosen["codec"] in PHONE_AUDIO and not sess.transcode:
             return [*amap, "-c:a", "copy"]
         return [*amap, "-c:a", "aac", "-ac", "2", "-b:a", "256k"]
 

@@ -603,6 +603,10 @@ def reveal_in_explorer(path: Path) -> None:
         subprocess.Popen(["explorer.exe", f"/select,{path}"], creationflags=CREATE_NO_WINDOW)
 
 
+def body_flag(request: Request, name: str) -> bool:
+    return request.query_params.get(name) in ("1", "true")
+
+
 def build(ctx: "Context") -> APIRouter:
     svc = FileService(ctx)
     ctx.services["files"] = svc
@@ -754,6 +758,10 @@ def build(ctx: "Context") -> APIRouter:
         center = ctx.services.get("notify")
         if center:
             center.push("file", "Upload complete", f"{res['name']} saved to {res['folder']}")
+        toaster = ctx.services.get("toaster")
+        if toaster and body_flag(request, "toast"):
+            # shared from the phone's share sheet: say so on the PC, quietly
+            toaster.show(f"From {dev['name']}", f"{res['name']} saved to {res['folder']}", sound=False)
         ctx.hub.publish("files", {"event": "uploaded", **res})
         return res
 

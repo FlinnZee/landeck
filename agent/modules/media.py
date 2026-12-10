@@ -321,7 +321,19 @@ def build(ctx: "Context") -> APIRouter:
         tick = 0
         while True:
             await asyncio.sleep(1.5)
-            if not ctx.hub.has_subscribers("media") or not ctx.config.feature("media"):
+            if not ctx.config.feature("media"):
+                continue
+            if not ctx.hub.has_subscribers("media"):
+                # a phone in the background only wants the now-playing card for its notification:
+                # one cheap SMTC read every few seconds, nothing else
+                if ctx.hub.has_subscribers("nowplaying") and now and now.available:
+                    tick += 1
+                    if tick % 2 == 0:
+                        info = await now.info()
+                        key = info and {k: info.get(k) for k in ("title", "artist", "status", "app")}
+                        if key != last.get("np_key"):
+                            last["np_key"] = key
+                            ctx.hub.publish("nowplaying", info)
                 continue
             tick += 1
             try:
@@ -340,7 +352,12 @@ def build(ctx: "Context") -> APIRouter:
         if ctx.config.feature("media"):
             await conn.send({"type": "media", "data": await snapshot()})
 
+    async def on_sub_now(conn: "Conn") -> None:
+        if ctx.config.feature("media") and now and now.available:
+            await conn.send({"type": "nowplaying", "data": await now.info()})
+
     ctx.subscribe_hooks["media"] = on_sub
+    ctx.subscribe_hooks["nowplaying"] = on_sub_now
 
     @r.get("/media")
     async def state(dev: dict = Depends(gate)):

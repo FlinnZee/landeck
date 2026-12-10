@@ -96,6 +96,8 @@ def active_user() -> str:
 
 class Sampler:
     INTERVAL = 1.0
+    # nobody's looking: sample just often enough for the alerts (CPU pegged, RAM/disk full, battery)
+    IDLE_INTERVAL = 15.0
 
     def __init__(self, ctx: "Context"):
         self.ctx = ctx
@@ -116,6 +118,8 @@ class Sampler:
         self._gpu_ok = shutil.which("nvidia-smi") is not None
         self._alerts = Alerts(ctx)
         self._thread: threading.Thread | None = None
+        self._wake = threading.Event()
+        self._watched = False
         psutil.cpu_percent(percpu=True)
 
     def start(self) -> None:
@@ -124,19 +128,31 @@ class Sampler:
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
+
+    def wake(self) -> None:
+        """A dashboard just opened: switch to the fast cadence now, not after the idle nap."""
+        self._wake.set()
 
     def _run(self) -> None:
-        while not self._stop.wait(self.INTERVAL):
+        while not self._stop.is_set():
+            self._wake.wait(self.INTERVAL if self._watched else self.IDLE_INTERVAL)
+            self._wake.clear()
+            if self._stop.is_set():
+                return
             try:
                 watching = self.ctx.hub.has_subscribers("stats")
+                self._watched = watching
                 snap = self.sample(full=watching)
                 self.latest = snap
+                # kept while idle too (at the slow cadence), so a dashboard that just opened shows
+                # the last few minutes instead of an empty graph
                 net, dio = snap["net"], snap["disk_io"]
                 self.history.append([round(snap["cpu"]["total"], 1), round(net["down"]), round(net["up"]),
                                      round(dio["read"]), round(dio["write"])])
-                self._alerts.check(snap)
                 if watching:
                     self.ctx.hub.publish("stats", snap)
+                self._alerts.check(snap)
             except Exception:
                 log.exception("sampling failed")
 
@@ -163,7 +179,7 @@ class Sampler:
             rd = wr = 0.0
         self._last_disk = dio
 
-        if now - self._disks_at > 5 or not self._disks:
+        if now - self._disks_at > (5 if full else 60) or not self._disks:
             self._disks = self._disk_usage()
             self._disks_at = now
 
@@ -297,6 +313,7 @@ def build(ctx: "Context") -> APIRouter:
     async def on_sub(conn: "Conn") -> None:
         if not ctx.config.feature("dashboard"):
             return
+        sampler.wake()
         if sampler.history:
             await conn.send({"type": "stats.history", "data": list(sampler.history)})
         if sampler.latest:

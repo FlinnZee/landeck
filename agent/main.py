@@ -19,6 +19,7 @@ log = logging.getLogger("landeck")
 
 MUTEX_NAME = "Global\\LanDeckAgent"
 ERROR_ALREADY_EXISTS = 183
+FIREWALL_REV = 2
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -29,6 +30,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--purge", action="store_true", help="with --uninstall: also delete settings and paired devices")
     p.add_argument("--status", action="store_true", help="print elevation, task state, port and version")
     p.add_argument("--port", type=int, help="override the configured port")
+    p.add_argument("--notify", metavar="TEXT", help="pop a notification up on every connected phone")
+    p.add_argument("--title", default="", help="with --notify: the notification's title")
     p.add_argument("--no-tray", action="store_true")
     p.add_argument("--from-task", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--wait-mutex", action="store_true", help=argparse.SUPPRESS)
@@ -117,6 +120,32 @@ def cmd_status() -> int:
     return 0
 
 
+def cmd_notify(text: str, title: str) -> int:
+    import json as _json
+    import ssl
+    import urllib.request
+
+    home = cfg.data_dir()
+    port = cfg.Config(home).port if home.exists() else cfg.DEFAULT_PORT
+    if not mutex_held(MUTEX_NAME):
+        print("LanDeck isn't running.")
+        return 1
+    req = urllib.request.Request(
+        f"https://localhost:{port}/admin/api/notify",
+        data=_json.dumps({"title": title, "body": text}).encode(),
+        headers={"content-type": "application/json", "x-landeck": "1"}, method="POST")
+    # loopback to our own agent; its CA isn't in this process's trust store, so skip verification
+    unverified = ssl._create_unverified_context()
+    try:
+        with urllib.request.urlopen(req, context=unverified, timeout=5) as res:
+            phones = _json.loads(res.read()).get("phones", 0)
+    except Exception as exc:
+        print(f"Couldn't reach the agent: {exc}")
+        return 1
+    print(f"Sent to {phones} connected phone{'s' if phones != 1 else ''}.")
+    return 0
+
+
 def cmd_install() -> int:
     from . import startup
     from .native import is_elevated
@@ -202,9 +231,17 @@ def run_agent(args: argparse.Namespace) -> int:
             try:
                 startup.install_task()
                 startup.install_firewall(port)
+                ctx.config.set("firewall_rev", FIREWALL_REV)
                 log.info("startup task installed")
             except Exception:
                 log.exception("could not install startup task")
+        elif (ctx.config.get("firewall_rev") or 0) < FIREWALL_REV:
+            # 2.0 added the UDP discovery rule; refresh the rules once after an upgrade
+            try:
+                startup.install_firewall(port)
+                ctx.config.set("firewall_rev", FIREWALL_REV)
+            except Exception:
+                log.exception("could not refresh firewall rules")
 
     app = create_app(ctx)
     config = uvicorn.Config(app, host="0.0.0.0", port=port, ssl_certfile=str(ctx.certs.cert_path),
@@ -238,19 +275,34 @@ def run_agent(args: argparse.Namespace) -> int:
                 try:
                     ctx.refresh_network()
                     ctx.advertiser.update(ctx.ips)
+                    ctx.beacon.announce()
                 except Exception:
                     log.exception("refresh after resume failed")
         log.info("resumed from sleep")
         threading.Thread(target=later, daemon=True).start()
 
     msgwin.on_resume = on_resume
+
+    if not ctx.dry_run:
+        from .native import close_pair_code, show_pair_code
+
+        def on_pair_request(name: str, ip: str | None, code: str, security: str) -> None:
+            left = ctx.pairing.active()
+            ttl = int(left["expires"] - time.time()) if left else 120
+            show_pair_code(name, ip, code, security, max(5, ttl))
+
+        ctx.on_pair_request = on_pair_request
+        ctx.on_pair_finished = close_pair_code
     msgwin.on_session_end = quit_agent
     msgwin.start()
     if clip is not None and not ctx.dry_run and not msgwin.clipboard_listener:
         log.info("clipboard listener unavailable, polling instead")
         threading.Thread(target=clip.poll_forever, daemon=True, name="clip-poll").start()
 
+    ctx.advertiser.extra = ctx.discovery_extra()
     ctx.advertiser.start(ctx.ips)
+    if ctx.beacon.start():
+        ctx.beacon.announce()
 
     tray = None
     if not args.dev and not args.no_tray:
@@ -264,6 +316,7 @@ def run_agent(args: argparse.Namespace) -> int:
         server.run()
     finally:
         ctx.advertiser.stop()
+        ctx.beacon.stop()
         msgwin.stop()
         if tray:
             tray.stop()
@@ -279,10 +332,12 @@ def run_agent(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if args.status or args.install or args.uninstall:
+    if args.status or args.install or args.uninstall or args.notify:
         attach_console()
     if args.status:
         return cmd_status()
+    if args.notify:
+        return cmd_notify(args.notify, args.title)
     if args.install:
         return cmd_install()
     if args.uninstall:
